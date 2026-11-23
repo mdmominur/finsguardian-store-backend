@@ -1,4 +1,4 @@
-import { and, asc, eq, ilike, ne, sql } from 'drizzle-orm';
+import { and, asc, count, eq, ilike, isNull, ne, or, sql } from 'drizzle-orm';
 import { db } from '../db/client.js';
 import {
   productWebsiteImages,
@@ -7,6 +7,7 @@ import {
   shops,
 } from '../db/schema/index.js';
 import { AppError } from '../lib/errors.js';
+import { resolveWebsiteTitle } from '../lib/website-title.js';
 import { deleteShopWebsiteAssetFile } from './shop-website-assets.service.js';
 
 function normalizeShopAssetUrl(url: string | null | undefined, shopSlug: string): string | null {
@@ -58,9 +59,16 @@ async function assertSeoSlugAvailable(shopId: string, productId: string, slug: s
   }
 }
 
+export type WebsiteProductVisibility = 'visible' | 'hidden' | 'featured';
+
 export async function listWebsiteProducts(
   shopId: string,
-  q: { search?: string; limit: number; offset: number },
+  q: {
+    search?: string;
+    visibility?: WebsiteProductVisibility;
+    limit: number;
+    offset: number;
+  },
 ) {
   const [shop] = await db
     .select({ slug: shops.slug })
@@ -74,8 +82,29 @@ export async function listWebsiteProducts(
     const s = `%${q.search.trim()}%`;
     conditions.push(orIlikeProduct(s));
   }
+  if (q.visibility === 'visible') {
+    conditions.push(eq(productWebsiteProfiles.visible, true));
+  } else if (q.visibility === 'hidden') {
+    conditions.push(
+      or(isNull(productWebsiteProfiles.visible), eq(productWebsiteProfiles.visible, false))!,
+    );
+  } else if (q.visibility === 'featured') {
+    conditions.push(eq(productWebsiteProfiles.featured, true));
+  }
 
   const whereClause = and(...conditions);
+
+  const [countRow] = await db
+    .select({ total: count() })
+    .from(products)
+    .leftJoin(
+      productWebsiteProfiles,
+      and(
+        eq(productWebsiteProfiles.shopId, products.shopId),
+        eq(productWebsiteProfiles.productId, products.id),
+      ),
+    )
+    .where(whereClause);
 
   const rows = await db
     .select({
@@ -121,17 +150,21 @@ export async function listWebsiteProducts(
       ),
     )
     .where(whereClause)
-    .orderBy(asc(sql`coalesce(${productWebsiteProfiles.sortOrder}, 0)`), asc(products.name))
+    .orderBy(
+      asc(sql`coalesce(${productWebsiteProfiles.sortOrder}, 0)`),
+      asc(products.name),
+      asc(products.id),
+    )
     .limit(q.limit)
     .offset(q.offset);
 
-  return rows.map((r) => ({
+  const items = rows.map((r) => ({
     productId: r.productId,
     sku: r.sku,
     name: r.name,
     listPrice: r.listPrice,
     visible: r.profileVisible === true,
-    webTitle: r.webTitle ?? null,
+    webTitle: resolveWebsiteTitle(r.name, r.webTitle),
     seoSlug: r.seoSlug?.trim() || null,
     sortOrder: Number(r.sortOrder ?? 0) || 0,
     featured: r.featured === true,
@@ -143,10 +176,16 @@ export async function listWebsiteProducts(
     coverImageUrl: normalizeShopAssetUrl(r.coverImageUrl ?? null, slug),
     galleryCount: Number(r.galleryCount ?? 0) || 0,
   }));
+
+  return { items, total: Number(countRow?.total ?? 0) };
 }
 
 function orIlikeProduct(s: string) {
-  return sql`${ilike(products.name, s)} OR ${ilike(products.sku, s)} OR ${ilike(products.barcode, s)}`;
+  return or(
+    ilike(products.name, s),
+    ilike(products.sku, s),
+    ilike(products.barcode, s),
+  )!;
 }
 
 export async function patchWebsiteProduct(
@@ -171,7 +210,7 @@ export async function patchWebsiteProduct(
   },
 ) {
   const [p] = await db
-    .select({ id: products.id })
+    .select({ id: products.id, name: products.name })
     .from(products)
     .where(and(eq(products.id, productId), eq(products.shopId, shopId)))
     .limit(1);
@@ -190,7 +229,9 @@ export async function patchWebsiteProduct(
   };
 
   if (patch.visible !== undefined) setRow.visible = patch.visible;
-  if (patch.webTitle !== undefined) setRow.webTitle = patch.webTitle?.trim() || null;
+  // A blank title means "use the product name", not "leave the storefront H1 empty".
+  // The helper also rejects an English-only override for a Bengali product name.
+  if (patch.webTitle !== undefined) setRow.webTitle = resolveWebsiteTitle(p.name, patch.webTitle);
   if (patch.seoSlug !== undefined) setRow.seoSlug = normalizedSlug ?? null;
   if (patch.sortOrder !== undefined) {
     const n = Number(patch.sortOrder);
@@ -222,7 +263,7 @@ export async function patchWebsiteProduct(
       shopId,
       productId,
       visible: setRow.visible ?? false,
-      webTitle: setRow.webTitle ?? null,
+      webTitle: setRow.webTitle ?? resolveWebsiteTitle(p.name, null),
       seoSlug: setRow.seoSlug ?? null,
       sortOrder: setRow.sortOrder ?? 0,
       featured: setRow.featured ?? false,
@@ -320,7 +361,9 @@ export async function getWebsiteProductDetail(shopId: string, productId: string)
     name: row.name,
     listPrice: row.listPrice,
     visible: row.visible === true,
-    webTitle: row.webTitle ?? null,
+    // Show the effective H1, not a blank field: when no override is stored the
+    // storefront already falls back to the product name.
+    webTitle: resolveWebsiteTitle(row.name, row.webTitle),
     seoSlug: row.seoSlug?.trim() || null,
     sortOrder: Number(row.sortOrder ?? 0) || 0,
     featured: row.featured === true,

@@ -3,12 +3,14 @@ import { db } from '../db/client.js';
 import {
   brands,
   categories,
+  productReviews,
   productWebsiteImages,
   productWebsiteProfiles,
   products,
   shops,
 } from '../db/schema/index.js';
 import { AppError } from '../lib/errors.js';
+import { resolveWebsiteTitle } from '../lib/website-title.js';
 import * as shopWebsiteService from './shop-website.service.js';
 
 function normalizeShopAssetUrl(url: string | null | undefined, shopSlug: string): string | null {
@@ -190,6 +192,8 @@ export async function listPublicProducts(
       featured: productWebsiteProfiles.featured,
       sortOrder: productWebsiteProfiles.sortOrder,
       coverUrl: sql<string | null>`(select url from ${productWebsiteImages} i where i.shop_id = ${products.shopId} and i.product_id = ${products.id} and i.kind = 'COVER' and i.is_active = true order by i.sort_order asc, i.created_at desc limit 1)`,
+      avgRating: sql<number | null>`(select round(avg(r.rating)::numeric, 1)::float from ${productReviews} r where r.shop_id = ${products.shopId} and r.product_id = ${products.id} and r.status = 'APPROVED')`,
+      reviewCount: sql<number>`(select count(*)::int from ${productReviews} r where r.shop_id = ${products.shopId} and r.product_id = ${products.id} and r.status = 'APPROVED')`,
     })
     .from(products)
     .innerJoin(
@@ -209,7 +213,7 @@ export async function listPublicProducts(
       id: r.id,
       sku: r.sku,
       name: r.name,
-      displayTitle: (r.webTitle ?? '').trim() || r.name,
+      displayTitle: resolveWebsiteTitle(r.name, r.webTitle),
       slug: r.seoSlug?.trim() || null,
       listPrice: r.listPrice,
       categoryId: r.categoryId,
@@ -217,6 +221,8 @@ export async function listPublicProducts(
       shortDescription: r.shortDescription ?? null,
       featured: r.featured === true,
       coverImageUrl: normalizeShopAssetUrl(r.coverUrl ?? null, slug),
+      avgRating: r.avgRating ?? null,
+      reviewCount: r.reviewCount ?? 0,
     })),
   };
 }
@@ -250,6 +256,8 @@ export async function getPublicProductBySlug(shopSlug: string, productSlug: stri
       canonicalUrl: productWebsiteProfiles.canonicalUrl,
       visible: productWebsiteProfiles.visible,
       featured: productWebsiteProfiles.featured,
+      avgRating: sql<number | null>`(select round(avg(r.rating)::numeric, 1)::float from ${productReviews} r where r.shop_id = ${products.shopId} and r.product_id = ${products.id} and r.status = 'APPROVED')`,
+      reviewCount: sql<number>`(select count(*)::int from ${productReviews} r where r.shop_id = ${products.shopId} and r.product_id = ${products.id} and r.status = 'APPROVED')`,
     })
     .from(products)
     .innerJoin(
@@ -309,7 +317,7 @@ export async function getPublicProductBySlug(shopSlug: string, productSlug: stri
     id: row.id,
     sku: row.sku,
     name: row.name,
-    displayTitle: (row.webTitle ?? '').trim() || row.name,
+    displayTitle: resolveWebsiteTitle(row.name, row.webTitle),
     slug: row.seoSlug.trim(),
     listPrice: row.listPrice,
     category: cat ? { id: cat.id, name: cat.name } : null,
@@ -322,6 +330,8 @@ export async function getPublicProductBySlug(shopSlug: string, productSlug: stri
     tags: row.tags ?? null,
     canonicalUrl: row.canonicalUrl ?? null,
     featured: row.featured === true,
+    avgRating: row.avgRating ?? null,
+    reviewCount: row.reviewCount ?? 0,
     images: images.map((im) => ({ ...im, url: normalizeShopAssetUrl(im.url, slug) ?? im.url })),
   };
 }
@@ -355,6 +365,8 @@ export async function getPublicProductById(shopSlug: string, productId: string) 
       canonicalUrl: productWebsiteProfiles.canonicalUrl,
       visible: productWebsiteProfiles.visible,
       featured: productWebsiteProfiles.featured,
+      avgRating: sql<number | null>`(select round(avg(r.rating)::numeric, 1)::float from ${productReviews} r where r.shop_id = ${products.shopId} and r.product_id = ${products.id} and r.status = 'APPROVED')`,
+      reviewCount: sql<number>`(select count(*)::int from ${productReviews} r where r.shop_id = ${products.shopId} and r.product_id = ${products.id} and r.status = 'APPROVED')`,
     })
     .from(products)
     .innerJoin(
@@ -411,7 +423,7 @@ export async function getPublicProductById(shopSlug: string, productId: string) 
     id: row.id,
     sku: row.sku,
     name: row.name,
-    displayTitle: (row.webTitle ?? '').trim() || row.name,
+    displayTitle: resolveWebsiteTitle(row.name, row.webTitle),
     slug: row.seoSlug?.trim() || null,
     listPrice: row.listPrice,
     category: cat ? { id: cat.id, name: cat.name } : null,
@@ -424,6 +436,8 @@ export async function getPublicProductById(shopSlug: string, productId: string) 
     tags: row.tags ?? null,
     canonicalUrl: row.canonicalUrl ?? null,
     featured: row.featured === true,
+    avgRating: row.avgRating ?? null,
+    reviewCount: row.reviewCount ?? 0,
     images: images.map((im) => ({ ...im, url: normalizeShopAssetUrl(im.url, slug) ?? im.url })),
   };
 }
