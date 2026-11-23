@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto';
-import { and, desc, eq, inArray, sql } from 'drizzle-orm';
+import { and, count, desc, eq, inArray, sql } from 'drizzle-orm';
 import { db } from '../db/client.js';
 import {
   customerAddresses,
@@ -381,8 +381,20 @@ export async function cancelStorefrontFulfillmentOrder(input: {
 export async function listStaffFulfillmentOrders(input: {
   shopId: string;
   status?: 'PROCESSING' | 'OUT_FOR_DELIVERY' | 'SHIPPED' | 'CANCELLED';
+  limit?: number;
+  offset?: number;
 }) {
   const st = input.status ?? 'PROCESSING';
+  const whereClause = and(
+    eq(storefrontFulfillmentOrders.shopId, input.shopId),
+    eq(storefrontFulfillmentOrders.status, st),
+  );
+
+  const [countRow] = await db
+    .select({ total: count() })
+    .from(storefrontFulfillmentOrders)
+    .where(whereClause);
+
   const rows = await db
     .select({
       id: storefrontFulfillmentOrders.id,
@@ -405,9 +417,10 @@ export async function listStaffFulfillmentOrders(input: {
     .from(storefrontFulfillmentOrders)
     .leftJoin(sales, eq(sales.id, storefrontFulfillmentOrders.saleId))
     .leftJoin(deliveryLocations, eq(deliveryLocations.id, storefrontFulfillmentOrders.deliveryLocationId))
-    .where(and(eq(storefrontFulfillmentOrders.shopId, input.shopId), eq(storefrontFulfillmentOrders.status, st)))
+    .where(whereClause)
     .orderBy(desc(storefrontFulfillmentOrders.createdAt))
-    .limit(100);
+    .limit(input.limit ?? 100)
+    .offset(input.offset ?? 0);
 
   const customerIds = [...new Set(rows.map((r) => r.customerId))];
   const custRows =
@@ -486,7 +499,7 @@ export async function listStaffFulfillmentOrders(input: {
     });
   }
 
-  return { items: out };
+  return { items: out, total: Number(countRow?.total ?? 0) };
 }
 
 /** Complete Order & Customer 360 Inspector before going to POS checkout. */

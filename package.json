@@ -12,6 +12,7 @@
     "db:studio": "drizzle-kit studio",
     "db:baseline": "tsx brain_baseline_migrations.ts",
     "db:migrate": "tsx migrate.ts",
+    "db:check-sql": "tsx scripts/check-pending-sql.ts",
     "lint": "eslint src --ext .ts",
     "typecheck": "tsc --noEmit"
   },

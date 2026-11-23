@@ -22,12 +22,13 @@ export async function registerWebsiteRoutes(app: FastifyInstance) {
         const q = z
           .object({
             search: z.string().optional(),
+            visibility: z.enum(['visible', 'hidden', 'featured']).optional(),
             limit: z.coerce.number().min(1).max(200).default(50),
             offset: z.coerce.number().min(0).default(0),
           })
           .parse(request.query);
-        const items = await websiteProducts.listWebsiteProducts(request.authUser.shopId, q);
-        return reply.send({ items });
+        const out = await websiteProducts.listWebsiteProducts(request.authUser.shopId, q);
+        return reply.send(out);
       } catch (e) {
         if (e instanceof z.ZodError) {
           return reply.status(400).send({ code: 'VALIDATION_ERROR', details: e.flatten() });
@@ -352,11 +353,15 @@ export async function registerWebsiteRoutes(app: FastifyInstance) {
         const q = z
           .object({
             status: z.enum(['PROCESSING', 'OUT_FOR_DELIVERY', 'SHIPPED', 'CANCELLED']).optional(),
+            limit: z.coerce.number().min(1).max(100).default(100),
+            offset: z.coerce.number().min(0).default(0),
           })
           .parse(request.query ?? {});
         const out = await storefrontFulfillment.listStaffFulfillmentOrders({
           shopId: request.authUser.shopId,
           status: q.status,
+          limit: q.limit,
+          offset: q.offset,
         });
         return reply.send(out);
       } catch (e) {

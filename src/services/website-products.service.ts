@@ -1,4 +1,4 @@
-import { and, asc, eq, ilike, ne, sql } from 'drizzle-orm';
+import { and, asc, count, eq, ilike, isNull, ne, or, sql } from 'drizzle-orm';
 import { db } from '../db/client.js';
 import {
   productWebsiteImages,
@@ -58,9 +58,16 @@ async function assertSeoSlugAvailable(shopId: string, productId: string, slug: s
   }
 }
 
+export type WebsiteProductVisibility = 'visible' | 'hidden' | 'featured';
+
 export async function listWebsiteProducts(
   shopId: string,
-  q: { search?: string; limit: number; offset: number },
+  q: {
+    search?: string;
+    visibility?: WebsiteProductVisibility;
+    limit: number;
+    offset: number;
+  },
 ) {
   const [shop] = await db
     .select({ slug: shops.slug })
@@ -74,8 +81,29 @@ export async function listWebsiteProducts(
     const s = `%${q.search.trim()}%`;
     conditions.push(orIlikeProduct(s));
   }
+  if (q.visibility === 'visible') {
+    conditions.push(eq(productWebsiteProfiles.visible, true));
+  } else if (q.visibility === 'hidden') {
+    conditions.push(
+      or(isNull(productWebsiteProfiles.visible), eq(productWebsiteProfiles.visible, false))!,
+    );
+  } else if (q.visibility === 'featured') {
+    conditions.push(eq(productWebsiteProfiles.featured, true));
+  }
 
   const whereClause = and(...conditions);
+
+  const [countRow] = await db
+    .select({ total: count() })
+    .from(products)
+    .leftJoin(
+      productWebsiteProfiles,
+      and(
+        eq(productWebsiteProfiles.shopId, products.shopId),
+        eq(productWebsiteProfiles.productId, products.id),
+      ),
+    )
+    .where(whereClause);
 
   const rows = await db
     .select({
@@ -121,11 +149,15 @@ export async function listWebsiteProducts(
       ),
     )
     .where(whereClause)
-    .orderBy(asc(sql`coalesce(${productWebsiteProfiles.sortOrder}, 0)`), asc(products.name))
+    .orderBy(
+      asc(sql`coalesce(${productWebsiteProfiles.sortOrder}, 0)`),
+      asc(products.name),
+      asc(products.id),
+    )
     .limit(q.limit)
     .offset(q.offset);
 
-  return rows.map((r) => ({
+  const items = rows.map((r) => ({
     productId: r.productId,
     sku: r.sku,
     name: r.name,
@@ -143,10 +175,16 @@ export async function listWebsiteProducts(
     coverImageUrl: normalizeShopAssetUrl(r.coverImageUrl ?? null, slug),
     galleryCount: Number(r.galleryCount ?? 0) || 0,
   }));
+
+  return { items, total: Number(countRow?.total ?? 0) };
 }
 
 function orIlikeProduct(s: string) {
-  return sql`${ilike(products.name, s)} OR ${ilike(products.sku, s)} OR ${ilike(products.barcode, s)}`;
+  return or(
+    ilike(products.name, s),
+    ilike(products.sku, s),
+    ilike(products.barcode, s),
+  )!;
 }
 
 export async function patchWebsiteProduct(
