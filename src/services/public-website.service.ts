@@ -10,6 +10,7 @@ import {
   shops,
 } from '../db/schema/index.js';
 import { AppError } from '../lib/errors.js';
+import { resolveWebsiteTitle } from '../lib/website-title.js';
 import * as shopWebsiteService from './shop-website.service.js';
 
 function normalizeShopAssetUrl(url: string | null | undefined, shopSlug: string): string | null {
@@ -212,7 +213,7 @@ export async function listPublicProducts(
       id: r.id,
       sku: r.sku,
       name: r.name,
-      displayTitle: (r.webTitle ?? '').trim() || r.name,
+      displayTitle: resolveWebsiteTitle(r.name, r.webTitle),
       slug: r.seoSlug?.trim() || null,
       listPrice: r.listPrice,
       categoryId: r.categoryId,
@@ -316,7 +317,7 @@ export async function getPublicProductBySlug(shopSlug: string, productSlug: stri
     id: row.id,
     sku: row.sku,
     name: row.name,
-    displayTitle: (row.webTitle ?? '').trim() || row.name,
+    displayTitle: resolveWebsiteTitle(row.name, row.webTitle),
     slug: row.seoSlug.trim(),
     listPrice: row.listPrice,
     category: cat ? { id: cat.id, name: cat.name } : null,
@@ -422,7 +423,7 @@ export async function getPublicProductById(shopSlug: string, productId: string) 
     id: row.id,
     sku: row.sku,
     name: row.name,
-    displayTitle: (row.webTitle ?? '').trim() || row.name,
+    displayTitle: resolveWebsiteTitle(row.name, row.webTitle),
     slug: row.seoSlug?.trim() || null,
     listPrice: row.listPrice,
     category: cat ? { id: cat.id, name: cat.name } : null,

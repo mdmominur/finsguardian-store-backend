@@ -905,6 +905,7 @@ export async function createProduct(
     createdByUserId?: string | null;
   },
 ) {
+  const productName = input.name.trim();
   const openingQty = Math.max(0, Number(input.openingQty ?? 0) || 0);
   const openingSerials = (input.openingSerials ?? [])
     .map((s) => s.trim())
@@ -988,7 +989,7 @@ export async function createProduct(
       .values({
         shopId,
         sku: input.sku.trim(),
-        name: input.name.trim(),
+        name: productName,
         barcode,
         categoryId: input.categoryId ?? null,
         brandId: input.brandId ?? null,
@@ -1016,6 +1017,9 @@ export async function createProduct(
           shopId,
           productId: row.id,
           visible: input.website.visible ?? false,
+          // The storefront H1 starts as the merchant's product name. The Website
+          // editor can still override it, and later product renames keep it in sync.
+          webTitle: productName || null,
           seoSlug: input.website.slug || null,
           shortDescription: input.website.shortDescription || null,
           longDescription: input.website.longDescription || null,
@@ -1211,6 +1215,9 @@ export async function updateProduct(
   }
 
   const nextPatch: typeof patch = { ...patch };
+  if (patch.name !== undefined) nextPatch.name = patch.name.trim();
+  const nextName = nextPatch.name;
+  const nameChanged = nextName !== undefined && nextName !== existing.name;
 
   // Barcode lands straight in the row, so trim it (blank = no barcode) and pre-check the
   // shop-unique index here as well: the full edit form PATCHes barcode, not only the inline editor.
@@ -1218,66 +1225,91 @@ export async function updateProduct(
     nextPatch.barcode = await assertBarcodeAvailable(shopId, patch.barcode, productId);
   }
 
-  if (patch.website !== undefined) {
-    const currentMeta =
-      existing.metadata && typeof existing.metadata === 'object' && !Array.isArray(existing.metadata)
-        ? { ...(existing.metadata as Record<string, unknown>) }
-        : {};
-    const currentWebsite =
-      currentMeta.website && typeof currentMeta.website === 'object' && !Array.isArray(currentMeta.website)
-        ? { ...(currentMeta.website as Record<string, unknown>) }
-        : {};
+  return db.transaction(async (tx) => {
+    if (patch.website !== undefined) {
+      const currentMeta =
+        existing.metadata && typeof existing.metadata === 'object' && !Array.isArray(existing.metadata)
+          ? { ...(existing.metadata as Record<string, unknown>) }
+          : {};
+      const currentWebsite =
+        currentMeta.website && typeof currentMeta.website === 'object' && !Array.isArray(currentMeta.website)
+          ? { ...(currentMeta.website as Record<string, unknown>) }
+          : {};
 
-    if (patch.website.visible !== undefined) currentWebsite.visible = patch.website.visible;
-    if (patch.website.slug !== undefined) currentWebsite.slug = patch.website.slug;
-    if (patch.website.shortDescription !== undefined)
-      currentWebsite.shortDescription = patch.website.shortDescription;
-    if (patch.website.longDescription !== undefined)
-      currentWebsite.longDescription = patch.website.longDescription;
+      if (patch.website.visible !== undefined) currentWebsite.visible = patch.website.visible;
+      if (patch.website.slug !== undefined) currentWebsite.slug = patch.website.slug;
+      if (patch.website.shortDescription !== undefined)
+        currentWebsite.shortDescription = patch.website.shortDescription;
+      if (patch.website.longDescription !== undefined)
+        currentWebsite.longDescription = patch.website.longDescription;
 
-    currentMeta.website = currentWebsite;
-    nextPatch.metadata = currentMeta;
-    delete (nextPatch as any).website;
+      currentMeta.website = currentWebsite;
+      nextPatch.metadata = currentMeta;
+      delete (nextPatch as any).website;
 
-    await db
-      .insert(productWebsiteProfiles)
-      .values({
-        shopId,
-        productId,
-        visible: patch.website.visible ?? false,
-        seoSlug: patch.website.slug || null,
-        shortDescription: patch.website.shortDescription || null,
-        longDescription: patch.website.longDescription || null,
-        createdAt: new Date(),
+      await tx
+        .insert(productWebsiteProfiles)
+        .values({
+          shopId,
+          productId,
+          visible: patch.website.visible ?? false,
+          // A new profile starts from the product name; an existing custom title is preserved
+          // unless the product itself is renamed (handled below).
+          webTitle: nextName ?? existing.name,
+          seoSlug: patch.website.slug || null,
+          shortDescription: patch.website.shortDescription || null,
+          longDescription: patch.website.longDescription || null,
+          createdAt: new Date(),
+          updatedAt: new Date(),
+        })
+        .onConflictDoUpdate({
+          target: [productWebsiteProfiles.shopId, productWebsiteProfiles.productId],
+          set: {
+            ...(patch.website.visible !== undefined ? { visible: patch.website.visible } : {}),
+            ...(patch.website.slug !== undefined ? { seoSlug: patch.website.slug || null } : {}),
+            ...(patch.website.shortDescription !== undefined ? { shortDescription: patch.website.shortDescription || null } : {}),
+            ...(patch.website.longDescription !== undefined ? { longDescription: patch.website.longDescription || null } : {}),
+            updatedAt: new Date(),
+          },
+        });
+    }
+
+    const setValues: any = { ...nextPatch };
+    if (patch.minStockLevel !== undefined) {
+      setValues.minStockLevel = String(patch.minStockLevel);
+    }
+
+    const [row] = await tx
+      .update(products)
+      .set({
+        ...setValues,
         updatedAt: new Date(),
       })
-      .onConflictDoUpdate({
-        target: [productWebsiteProfiles.shopId, productWebsiteProfiles.productId],
-        set: {
-          ...(patch.website.visible !== undefined ? { visible: patch.website.visible } : {}),
-          ...(patch.website.slug !== undefined ? { seoSlug: patch.website.slug || null } : {}),
-          ...(patch.website.shortDescription !== undefined ? { shortDescription: patch.website.shortDescription || null } : {}),
-          ...(patch.website.longDescription !== undefined ? { longDescription: patch.website.longDescription || null } : {}),
+      .where(and(eq(products.id, productId), eq(products.shopId, shopId)))
+      .returning();
+
+    if (!row) throw AppError.notFound('Product not found');
+
+    // `products.name` and the storefront H1 (`web_title`) must not drift apart. Every
+    // product-edit surface PATCHes this endpoint, so syncing here covers inventory,
+    // product pages and any future caller that renames a product.
+    if (nameChanged) {
+      await tx
+        .update(productWebsiteProfiles)
+        .set({
+          webTitle: nextName || null,
           updatedAt: new Date(),
-        },
-      });
-  }
+        })
+        .where(
+          and(
+            eq(productWebsiteProfiles.shopId, shopId),
+            eq(productWebsiteProfiles.productId, productId),
+          ),
+        );
+    }
 
-  const setValues: any = { ...nextPatch };
-  if (patch.minStockLevel !== undefined) {
-    setValues.minStockLevel = String(patch.minStockLevel);
-  }
-
-  const [row] = await db
-    .update(products)
-    .set({
-      ...setValues,
-      updatedAt: new Date(),
-    })
-    .where(and(eq(products.id, productId), eq(products.shopId, shopId)))
-    .returning();
-
-  return row!;
+    return row;
+  });
 }
 
 export async function getProductById(shopId: string, productId: string) {

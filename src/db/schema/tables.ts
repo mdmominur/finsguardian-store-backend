@@ -247,7 +247,11 @@ export const productWebsiteProfiles = pgTable(
       .notNull()
       .references(() => products.id, { onDelete: 'cascade' }),
     visible: boolean('visible').notNull().default(false),
-    /** Optional H1 / listing title override; storefront falls back to `products.name`. */
+    /**
+     * Storefront H1 / listing title. It starts as the merchant's full product
+     * name (commonly Bengali + English) and is re-synced from `products.name`
+     * whenever a product is renamed. SEO titles belong in `meta_title`.
+     */
     webTitle: text('web_title'),
     /** Unique per shop when set; URL segment for `/p/{slug}` on the public site. */
     seoSlug: text('seo_slug'),
