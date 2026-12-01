@@ -2,6 +2,7 @@ import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { AppError, sendAppError } from '../../lib/errors.js';
 import { canManageWebsite, canViewWebOrderInvoices } from '../../lib/permissions.js';
+import { SHOP_ASSET_KEY_RE } from '../../lib/shop-asset-url.js';
 import * as websiteProducts from '../../services/website-products.service.js';
 import * as storefrontFulfillment from '../../services/storefront-fulfillment.service.js';
 import * as websiteAssets from '../../services/shop-website-assets.service.js';
@@ -225,7 +226,7 @@ export async function registerWebsiteRoutes(app: FastifyInstance) {
                   return null;
                 }
               })();
-              if (key && /^product_[A-Za-z0-9_-]{10,}\.(png|jpg|webp)$/.test(key)) {
+              if (key && SHOP_ASSET_KEY_RE.test(key) && key.startsWith('product_')) {
                 await websiteAssets.deleteShopWebsiteAssetFile({
                   shopId: request.authUser.shopId,
                   key,

@@ -7,26 +7,9 @@ import {
   shops,
 } from '../db/schema/index.js';
 import { AppError } from '../lib/errors.js';
+import { normalizeShopAssetUrl, SHOP_ASSET_KEY_RE } from '../lib/shop-asset-url.js';
 import { resolveWebsiteTitle } from '../lib/website-title.js';
 import { deleteShopWebsiteAssetFile } from './shop-website-assets.service.js';
-
-function normalizeShopAssetUrl(url: string | null | undefined, shopSlug: string): string | null {
-  if (!url) return null;
-  const s = String(url).trim();
-  if (!s) return null;
-  const path = (() => {
-    if (s.startsWith('/')) return s;
-    try {
-      return new URL(s).pathname;
-    } catch {
-      return s;
-    }
-  })();
-  const m = /^\/api\/v1\/public\/shops\/([^/]+)\/assets\/(.+)$/.exec(path);
-  if (!m) return s;
-  const key = m[2]!;
-  return `/api/v1/public/shops/${encodeURIComponent(shopSlug)}/assets/${key}`;
-}
 
 function normalizeSeoSlug(raw: string | null | undefined): string | null {
   if (raw == null) return null;
@@ -172,7 +155,7 @@ export async function listWebsiteProducts(
     longDescription: r.longDescription ?? null,
     metaTitle: r.metaTitle ?? null,
     metaDescription: r.metaDescription ?? null,
-    ogImageUrl: r.ogImageUrl ?? null,
+    ogImageUrl: normalizeShopAssetUrl(r.ogImageUrl ?? null, slug),
     coverImageUrl: normalizeShopAssetUrl(r.coverImageUrl ?? null, slug),
     galleryCount: Number(r.galleryCount ?? 0) || 0,
   }));
@@ -376,7 +359,7 @@ export async function getWebsiteProductDetail(shopId: string, productId: string)
     canonicalUrl: row.canonicalUrl ?? null,
     twitterTitle: row.twitterTitle ?? null,
     twitterDescription: row.twitterDescription ?? null,
-    twitterImageUrl: row.twitterImageUrl ?? null,
+    twitterImageUrl: normalizeShopAssetUrl(row.twitterImageUrl ?? null, slug),
     images: images.map((i) => ({
       id: i.id,
       kind: i.kind,
@@ -414,7 +397,7 @@ function keyFromAssetUrl(url: string | null | undefined): string | null {
   if (!m) return null;
   try {
     const key = decodeURIComponent(m[1]!);
-    if (!/^product_[A-Za-z0-9_-]{10,}\.(png|jpg|webp)$/.test(key)) return null;
+    if (!SHOP_ASSET_KEY_RE.test(key) || !key.startsWith('product_')) return null;
     return key;
   } catch {
     return null;

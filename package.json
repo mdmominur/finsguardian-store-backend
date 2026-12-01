@@ -13,6 +13,9 @@
     "db:baseline": "tsx brain_baseline_migrations.ts",
     "db:migrate": "tsx migrate.ts",
     "db:check-sql": "tsx scripts/check-pending-sql.ts",
+    "db:check-assets": "tsx scripts/check-shop-assets.ts",
+    "assets:pack": "tar -czf seed-shop-website-assets.tgz -C seed shop-website-assets",
+    "assets:unpack": "mkdir -p seed && tar -xzf seed-shop-website-assets.tgz -C seed",
     "lint": "eslint src --ext .ts",
     "typecheck": "tsc --noEmit"
   },

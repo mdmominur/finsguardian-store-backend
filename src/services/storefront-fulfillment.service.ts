@@ -19,6 +19,7 @@ import {
 } from '../db/schema/index.js';
 import { AppError } from '../lib/errors.js';
 import { addMoney, mulMoney } from '../lib/money.js';
+import { normalizeShopAssetUrl } from '../lib/shop-asset-url.js';
 import * as shopWebsiteService from './shop-website.service.js';
 import { createHold } from './pos.service.js';
 import { isMultiStockLocationEnabled } from './shop-features.service.js';
@@ -395,6 +396,13 @@ export async function listStaffFulfillmentOrders(input: {
     .from(storefrontFulfillmentOrders)
     .where(whereClause);
 
+  const [shop] = await db
+    .select({ slug: shops.slug })
+    .from(shops)
+    .where(eq(shops.id, input.shopId))
+    .limit(1);
+  const shopSlug = shop?.slug ?? '';
+
   const rows = await db
     .select({
       id: storefrontFulfillmentOrders.id,
@@ -481,7 +489,7 @@ export async function listStaffFulfillmentOrders(input: {
         qty: ln.qty,
         unitPrice: ln.unitPrice,
         lineTotal,
-        coverImageUrl: ln.coverImageUrl,
+        coverImageUrl: normalizeShopAssetUrl(ln.coverImageUrl, shopSlug),
       };
     });
 
@@ -533,6 +541,13 @@ export async function getStaffFulfillmentOrderDetail(input: { shopId: string; or
     .limit(1);
 
   if (!fo) throw AppError.notFound('Fulfillment order not found');
+
+  const [shop] = await db
+    .select({ slug: shops.slug })
+    .from(shops)
+    .where(eq(shops.id, input.shopId))
+    .limit(1);
+  const shopSlug = shop?.slug ?? '';
 
   const [cust] = await db
     .select({
@@ -616,7 +631,7 @@ export async function getStaffFulfillmentOrderDetail(input: { shopId: string; or
       qty: ln.qty,
       unitPrice: ln.unitPrice,
       lineTotal,
-      coverImageUrl: ln.coverImageUrl,
+      coverImageUrl: normalizeShopAssetUrl(ln.coverImageUrl, shopSlug),
     };
   });
 

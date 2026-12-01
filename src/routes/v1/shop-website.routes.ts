@@ -2,6 +2,7 @@ import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { AppError, sendAppError } from '../../lib/errors.js';
 import { canManageWebsite } from '../../lib/permissions.js';
+import { SHOP_ASSET_KEY_RE } from '../../lib/shop-asset-url.js';
 import * as websiteService from '../../services/shop-website.service.js';
 import * as websiteAssets from '../../services/shop-website-assets.service.js';
 import * as publicWebsite from '../../services/public-website.service.js';
@@ -234,7 +235,7 @@ export async function registerShopWebsiteRoutes(app: FastifyInstance) {
         if (!canManageWebsite(request.authUser)) {
           return reply.status(403).send({ code: 'FORBIDDEN', message: 'Website permission required' });
         }
-        if (!/^productdesc_[A-Za-z0-9_-]{10,}\.(png|jpg|webp)$/.test(key)) {
+        if (!SHOP_ASSET_KEY_RE.test(key) || !key.startsWith('productdesc_')) {
           return reply.status(404).send({ code: 'NOT_FOUND', message: 'Asset not found' });
         }
         await websiteAssets.deleteShopWebsiteAsset({ shopId: request.authUser.shopId, key });
@@ -367,7 +368,15 @@ export async function registerShopWebsiteRoutes(app: FastifyInstance) {
     try {
       const out = await websiteAssets.readShopWebsiteAssetBySlug({ shopSlug: slug, key });
       reply.header('Content-Type', out.mime);
-      reply.header('Cache-Control', 'public, max-age=86400, immutable');
+      reply.header('Vary', 'Accept');
+      // Real files are content-addressed by key, so they can be cached hard.
+      // The generated placeholder is not: keep it short-lived so a newly
+      // uploaded image shows up quickly.
+      reply.header(
+        'Cache-Control',
+        out.cacheSeconds === null ? 'public, max-age=86400, immutable' : `public, max-age=${out.cacheSeconds}`,
+      );
+      if (out.source !== 'storage') reply.header('X-Asset-Source', out.source);
       return reply.send(out.bytes);
     } catch (e) {
       if (e instanceof AppError) return sendAppError(reply, e);

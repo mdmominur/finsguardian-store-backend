@@ -1,12 +1,37 @@
 import { mkdir, writeFile, readFile, unlink } from 'node:fs/promises';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { nanoid } from 'nanoid';
 import { and, eq } from 'drizzle-orm';
 import { db } from '../db/client.js';
 import { shopWebsiteAssets, shops } from '../db/schema/index.js';
 import { AppError } from '../lib/errors.js';
+import { buildShopAssetUrl, SHOP_ASSET_KEY_RE } from '../lib/shop-asset-url.js';
 
-const STORAGE_DIR = join(process.cwd(), 'storage', 'shop-website-assets');
+const BACKEND_ROOT = fileURLToPath(new URL('../..', import.meta.url));
+const STORAGE_DIR = join(BACKEND_ROOT, 'storage', 'shop-website-assets');
+
+/**
+ * Read-only asset set keyed by shop slug, shipped **with the deployment**:
+ *
+ *   backend/seed/shop-website-assets/<shops.slug>/<asset key>
+ *
+ * Neither `storage/` nor this directory is tracked by git (see
+ * `backend/.gitignore`): `storage/` holds per-environment uploads and the seed
+ * set travels as a release artifact (`npm run assets:pack` / `assets:unpack`).
+ * Seeded images act as a read-through fallback and are never written to.
+ */
+const SEED_DIR = join(BACKEND_ROOT, 'seed', 'shop-website-assets');
+
+/** Per-shop storage directory, keyed by the shop's database id (UUID). */
+export function getShopWebsiteAssetDir(shopId: string): string {
+  return join(STORAGE_DIR, shopId);
+}
+
+/** Per-shop bundled seed directory, keyed by the shop slug. */
+export function getShopWebsiteSeedDir(shopSlug: string): string {
+  return join(SEED_DIR, shopSlug.trim().toLowerCase());
+}
 
 const ALLOWED_MIME: Record<string, true> = {
   'image/png': true,
@@ -51,7 +76,7 @@ export async function uploadShopWebsiteAsset(input: {
   // Always store as optimized WEBP.
   const optimized = await toWebp(bytes);
   const key = `${input.kind}_${nanoid(16)}.webp`;
-  const dir = join(STORAGE_DIR, input.shopId);
+  const dir = getShopWebsiteAssetDir(input.shopId);
   await mkdir(dir, { recursive: true });
   await writeFile(join(dir, key), optimized);
 
@@ -63,10 +88,12 @@ export async function uploadShopWebsiteAsset(input: {
     bytes: optimized.length,
   });
 
-  const url = `/api/v1/public/shops/${encodeURIComponent(shop.slug)}/assets/${encodeURIComponent(
+  return {
     key,
-  )}`;
-  return { key, url, mime: 'image/webp', bytes: optimized.length };
+    url: buildShopAssetUrl(shop.slug, key),
+    mime: 'image/webp',
+    bytes: optimized.length,
+  };
 }
 
 async function toWebp(input: Buffer): Promise<Buffer> {
@@ -79,28 +106,54 @@ async function toWebp(input: Buffer): Promise<Buffer> {
   }
 }
 
+export type ShopWebsiteAssetSource = 'storage' | 'seed' | 'placeholder';
+
+/**
+ * Brand-neutral "no photo" tile, served instead of a hard 404 when an asset key
+ * is referenced by the DB but the file is absent from both `storage/` and
+ * `seed/`. Keeps the storefront free of broken-image icons without pretending a
+ * missing product photo exists.
+ */
+function placeholderSvg(shopName: string): Buffer {
+  const escape = (s: string) =>
+    s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
+  const label = escape(shopName.trim() || 'Product');
+  return Buffer.from(
+    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 800" width="800" height="800" role="img" aria-label="${label} image unavailable">` +
+      `<defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1">` +
+      `<stop offset="0" stop-color="#f8fafc"/><stop offset="1" stop-color="#eef2f6"/></linearGradient></defs>` +
+      `<rect width="800" height="800" fill="url(#g)"/>` +
+      `<g fill="none" stroke="#cbd5e1" stroke-width="14" stroke-linecap="round" stroke-linejoin="round">` +
+      `<rect x="250" y="280" width="300" height="240" rx="28"/>` +
+      `<circle cx="330" cy="350" r="20"/>` +
+      `<path d="M272 486l86-84 62 58 46-42 62 68"/></g>` +
+      `<text x="400" y="600" text-anchor="middle" font-family="system-ui,-apple-system,Segoe UI,Roboto,sans-serif" font-size="30" font-weight="600" fill="#94a3b8">No Photo</text>` +
+      `</svg>`,
+    'utf8',
+  );
+}
+
 export async function readShopWebsiteAssetBySlug(input: {
   shopSlug: string;
   key: string;
-}): Promise<{ mime: string; bytes: Buffer }> {
+}): Promise<{
+  mime: string;
+  bytes: Buffer;
+  source: ShopWebsiteAssetSource;
+  /** `null` means the caller should keep its default (long, immutable) caching. */
+  cacheSeconds: number | null;
+}> {
   const normalized = input.shopSlug.trim().toLowerCase();
   const [shop] = await db
-    .select({ id: shops.id })
+    .select({ id: shops.id, slug: shops.slug, name: shops.name })
     .from(shops)
     .where(eq(shops.slug, normalized))
     .limit(1);
   if (!shop) throw AppError.notFound('Shop not found');
 
-  // Very strict key allowlist (prevents path traversal)
-  if (!/^(logo|slider|product|productdesc)_[A-Za-z0-9_-]{10,}\.(png|jpg|webp)$/.test(input.key)) {
-    throw AppError.notFound('Asset not found');
-  }
-
-  const filePath = join(STORAGE_DIR, shop.id, input.key);
-  let bytes: Buffer;
-  try {
-    bytes = await readFile(filePath);
-  } catch {
+  // Strict key allowlist (prevents path traversal) while allowing short,
+  // human-readable SEO keys such as product_eno.webp.
+  if (!SHOP_ASSET_KEY_RE.test(input.key)) {
     throw AppError.notFound('Asset not found');
   }
 
@@ -113,14 +166,42 @@ export async function readShopWebsiteAssetBySlug(input: {
         : ext === 'webp'
           ? 'image/webp'
           : 'application/octet-stream';
-  return { mime, bytes };
+
+  // 1) Environment storage (uploads) — authoritative when present.
+  try {
+    const bytes = await readFile(join(getShopWebsiteAssetDir(shop.id), input.key));
+    return { mime, bytes, source: 'storage', cacheSeconds: null };
+  } catch {
+    // fall through to the bundled seed set
+  }
+
+  // 2) Bundled seed set — survives a deploy that ships without `storage/`.
+  try {
+    const bytes = await readFile(join(getShopWebsiteSeedDir(shop.slug ?? normalized), input.key));
+    return { mime, bytes, source: 'seed', cacheSeconds: null };
+  } catch {
+    // fall through to the placeholder
+  }
+
+  // 3) Placeholder for product imagery only; brand assets (logo/slider) must
+  //    stay 404 so a shop never renders a fake logo.
+  if (input.key.startsWith('product_') || input.key.startsWith('productdesc_')) {
+    return {
+      mime: 'image/svg+xml',
+      bytes: placeholderSvg(shop.name ?? ''),
+      source: 'placeholder',
+      cacheSeconds: 300,
+    };
+  }
+
+  throw AppError.notFound('Asset not found');
 }
 
 export async function deleteShopWebsiteAssetFile(input: { shopId: string; key: string }) {
-  if (!/^(logo|slider|product|productdesc)_[A-Za-z0-9_-]{10,}\.(png|jpg|webp)$/.test(input.key)) {
+  if (!SHOP_ASSET_KEY_RE.test(input.key)) {
     return { ok: true as const };
   }
-  const filePath = join(STORAGE_DIR, input.shopId, input.key);
+  const filePath = join(getShopWebsiteAssetDir(input.shopId), input.key);
   try {
     await unlink(filePath);
   } catch {
@@ -130,7 +211,7 @@ export async function deleteShopWebsiteAssetFile(input: { shopId: string; key: s
 }
 
 export async function deleteShopWebsiteAsset(input: { shopId: string; key: string }) {
-  if (!/^(logo|slider|product|productdesc)_[A-Za-z0-9_-]{10,}\.(png|jpg|webp)$/.test(input.key)) {
+  if (!SHOP_ASSET_KEY_RE.test(input.key)) {
     return { ok: true as const };
   }
   await db

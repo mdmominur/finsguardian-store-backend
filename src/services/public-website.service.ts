@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, ilike, or, sql } from 'drizzle-orm';
+import { and, asc, count, desc, eq, ilike, or, sql } from 'drizzle-orm';
 import { db } from '../db/client.js';
 import {
   brands,
@@ -10,26 +10,9 @@ import {
   shops,
 } from '../db/schema/index.js';
 import { AppError } from '../lib/errors.js';
+import { normalizeShopAssetUrl } from '../lib/shop-asset-url.js';
 import { resolveWebsiteTitle } from '../lib/website-title.js';
 import * as shopWebsiteService from './shop-website.service.js';
-
-function normalizeShopAssetUrl(url: string | null | undefined, shopSlug: string): string | null {
-  if (!url) return null;
-  const s = String(url).trim();
-  if (!s) return null;
-  const path = (() => {
-    if (s.startsWith('/')) return s;
-    try {
-      return new URL(s).pathname;
-    } catch {
-      return s;
-    }
-  })();
-  const m = /^\/api\/v1\/public\/shops\/([^/]+)\/assets\/(.+)$/.exec(path);
-  if (!m) return s;
-  const key = m[2]!;
-  return `/api/v1/public/shops/${encodeURIComponent(shopSlug)}/assets/${key}`;
-}
 
 function normalizeHomepage(
   homepage: shopWebsiteService.ShopWebsiteSettings['homepage'],
@@ -178,6 +161,18 @@ export async function listPublicProducts(
 
   const orderByClause = publicProductListOrderBy(q.sort);
 
+  const [countRow] = await db
+    .select({ total: count() })
+    .from(products)
+    .innerJoin(
+      productWebsiteProfiles,
+      and(
+        eq(productWebsiteProfiles.shopId, products.shopId),
+        eq(productWebsiteProfiles.productId, products.id),
+      ),
+    )
+    .where(whereClause);
+
   const rows = await db
     .select({
       id: products.id,
@@ -208,6 +203,7 @@ export async function listPublicProducts(
     .limit(q.limit)
     .offset(q.offset);
 
+  const total = Number(countRow?.total ?? 0);
   return {
     items: rows.map((r) => ({
       id: r.id,
@@ -224,6 +220,10 @@ export async function listPublicProducts(
       avgRating: r.avgRating ?? null,
       reviewCount: r.reviewCount ?? 0,
     })),
+    total,
+    limit: q.limit,
+    offset: q.offset,
+    hasMore: q.offset + rows.length < total,
   };
 }
 

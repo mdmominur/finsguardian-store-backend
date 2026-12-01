@@ -5,5 +5,20 @@ dist/
 *.log
 .drizzle/
 .tessdata/
+
+# Shop website assets are deployment data, not source code. Each shop's set is
+# 150+ images that change independently of the code and would bloat every clone
+# (and diverge from the keys the DB actually references). Git keeps only the
+# directory contract; the files travel with the release:
+#
+#   npm run assets:pack     # where the files exist (laptop / old server)
+#   npm run assets:unpack   # on the target server, after checkout
+#
+# Runtime uploads (storage/) are authoritative and never leave their machine.
 storage/shop-website-assets/**
 !storage/shop-website-assets/.gitkeep
+seed/shop-website-assets/**
+!seed/shop-website-assets/README.md
+
+# Asset bundles produced by `npm run assets:pack`
+seed-shop-website-assets.tgz
