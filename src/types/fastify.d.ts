@@ -25,6 +25,11 @@ declare module 'fastify' {
       request: FastifyRequest,
       reply: FastifyReply,
     ) => Promise<void>;
+    /** External agent API (`/api/v1/ext/*`): resolves `Authorization: Bearer fsg_live_…`. */
+    authenticateApiToken: (
+      request: FastifyRequest,
+      reply: FastifyReply,
+    ) => Promise<void>;
   }
 
   interface FastifyRequest {
@@ -34,6 +39,15 @@ declare module 'fastify' {
       role: Role;
       /** Effective keys for this session (empty for owners — hasPermission bypasses). */
       permissions: string[];
+    };
+    /** Present only on `/api/v1/ext/*` requests authenticated with an API token. */
+    apiToken?: {
+      id: string;
+      shopId: string;
+      name: string;
+      /** Granted scope names, e.g. `['products:read']`. */
+      scopes: string[];
+      createdByUserId: string | null;
     };
   }
 }

@@ -9,9 +9,14 @@ import {
 import { AppError } from '../lib/errors.js';
 import { normalizeShopAssetUrl, SHOP_ASSET_KEY_RE } from '../lib/shop-asset-url.js';
 import { resolveWebsiteTitle } from '../lib/website-title.js';
-import { deleteShopWebsiteAssetFile } from './shop-website-assets.service.js';
+import { deleteShopWebsiteAssetFile, uploadShopWebsiteAsset } from './shop-website-assets.service.js';
 
-function normalizeSeoSlug(raw: string | null | undefined): string | null {
+/**
+ * Storefront URL segment rules: lowercase `a-z0-9` groups joined by single hyphens. Exported so the
+ * product create/edit path (which can set `website.slug` in the same call) applies the exact same
+ * validation as `PATCH /products/:id/website`.
+ */
+export function normalizeSeoSlug(raw: string | null | undefined): string | null {
   if (raw == null) return null;
   const t = raw.trim().toLowerCase();
   if (!t) return null;
@@ -24,21 +29,31 @@ function normalizeSeoSlug(raw: string | null | undefined): string | null {
   return t;
 }
 
-async function assertSeoSlugAvailable(shopId: string, productId: string, slug: string | null) {
+/**
+ * SEO slugs are unique per shop (case-insensitively). `excludeProductId` lets an edit keep its own
+ * slug; a create passes nothing because the product row does not exist yet.
+ */
+export async function assertSeoSlugAvailable(
+  shopId: string,
+  slug: string | null,
+  excludeProductId?: string,
+) {
   if (!slug) return;
+  const conditions = [
+    eq(productWebsiteProfiles.shopId, shopId),
+    sql`lower(btrim(${productWebsiteProfiles.seoSlug})) = ${slug}`,
+  ];
+  if (excludeProductId) conditions.push(ne(productWebsiteProfiles.productId, excludeProductId));
   const [hit] = await db
     .select({ productId: productWebsiteProfiles.productId })
     .from(productWebsiteProfiles)
-    .where(
-      and(
-        eq(productWebsiteProfiles.shopId, shopId),
-        sql`lower(btrim(${productWebsiteProfiles.seoSlug})) = ${slug}`,
-        ne(productWebsiteProfiles.productId, productId),
-      ),
-    )
+    .where(and(...conditions))
     .limit(1);
   if (hit) {
-    throw AppError.conflict('Another product in this shop already uses this SEO slug.');
+    throw AppError.conflict('Another product in this shop already uses this SEO slug.', {
+      seoSlug: slug,
+      existingProductId: hit.productId,
+    });
   }
 }
 
@@ -202,7 +217,7 @@ export async function patchWebsiteProduct(
   let normalizedSlug: string | null | undefined;
   if (patch.seoSlug !== undefined) {
     normalizedSlug = normalizeSeoSlug(patch.seoSlug);
-    await assertSeoSlugAvailable(shopId, productId, normalizedSlug);
+    await assertSeoSlugAvailable(shopId, normalizedSlug, productId);
   }
 
   const setRow: Partial<typeof productWebsiteProfiles.$inferInsert> = {
@@ -369,6 +384,105 @@ export async function getWebsiteProductDetail(shopId: string, productId: string)
       isActive: i.isActive !== false,
     })),
   };
+}
+
+/**
+ * Upload one storefront image for a product (`cover` replaces the active cover, `gallery` appends).
+ *
+ * Extracted from `POST /website/products/:productId/images` so the merchant dashboard and the
+ * external agent API share one code path — same asset validation, same cover de-duplication, same
+ * OpenGraph/Twitter image sync.
+ */
+export async function addWebsiteProductImage(
+  shopId: string,
+  productId: string,
+  input: { kind: 'cover' | 'gallery'; dataUrl: string; altText?: string | null },
+) {
+  const [product] = await db
+    .select({ id: products.id, name: products.name })
+    .from(products)
+    .where(and(eq(products.id, productId), eq(products.shopId, shopId)))
+    .limit(1);
+  if (!product) throw AppError.notFound('Product not found');
+
+  // Upload **before** touching the current cover: an invalid/rejected image (wrong mime, too large,
+  // sharp unavailable) must leave the existing cover — row and file — exactly as it was.
+  const uploaded = await uploadShopWebsiteAsset({
+    shopId,
+    kind: 'product',
+    dataUrl: input.dataUrl,
+  });
+
+  if (input.kind === 'cover') {
+    // A product has one live cover: retire the current one (row + stored file) now that the
+    // replacement is safely stored.
+    const existing = await db
+      .select({ id: productWebsiteImages.id, url: productWebsiteImages.url })
+      .from(productWebsiteImages)
+      .where(
+        and(
+          eq(productWebsiteImages.shopId, shopId),
+          eq(productWebsiteImages.productId, productId),
+          eq(productWebsiteImages.kind, 'COVER'),
+          eq(productWebsiteImages.isActive, true),
+        ),
+      );
+
+    if (existing.length > 0) {
+      await db
+        .update(productWebsiteImages)
+        .set({ isActive: false, updatedAt: new Date() })
+        .where(
+          and(
+            eq(productWebsiteImages.shopId, shopId),
+            eq(productWebsiteImages.productId, productId),
+            eq(productWebsiteImages.kind, 'COVER'),
+            eq(productWebsiteImages.isActive, true),
+          ),
+        );
+      for (const row of existing) {
+        const key = keyFromAssetUrl(row.url);
+        if (key) await deleteShopWebsiteAssetFile({ shopId, key });
+      }
+    }
+  }
+
+  await db.insert(productWebsiteImages).values({
+    shopId,
+    productId,
+    kind: input.kind === 'cover' ? 'COVER' : 'GALLERY',
+    url: uploaded.url,
+    altText: input.altText?.trim() || null,
+    sortOrder: 0,
+    isActive: true,
+    updatedAt: new Date(),
+  });
+
+  if (input.kind === 'cover') {
+    // Social cards follow the cover image automatically.
+    await db
+      .insert(productWebsiteProfiles)
+      .values({
+        shopId,
+        productId,
+        visible: false,
+        webTitle: resolveWebsiteTitle(product.name, null),
+        ogImageUrl: uploaded.url,
+        twitterImageUrl: uploaded.url,
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      })
+      .onConflictDoUpdate({
+        target: [productWebsiteProfiles.shopId, productWebsiteProfiles.productId],
+        set: {
+          ogImageUrl: uploaded.url,
+          twitterImageUrl: uploaded.url,
+          updatedAt: new Date(),
+        },
+      });
+  }
+
+  return { url: uploaded.url };
 }
 
 export async function deleteWebsiteProductImage(shopId: string, imageId: string) {

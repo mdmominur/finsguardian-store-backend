@@ -23,6 +23,8 @@ export function uniqueViolationMessage(constraint: string | undefined): string {
       return 'This product already has an enrolled packet';
     case 'ux_products_shop_sku_ci':
       return 'This SKU is already used by another product';
+    case 'brands_shop_id_name':
+      return 'A brand with this name already exists';
     case 'customers_shop_id_phone':
       return 'A customer with this phone number already exists';
     case 'ux_device_units_shop_serial':
@@ -32,6 +34,12 @@ export function uniqueViolationMessage(constraint: string | undefined): string {
       return 'This IMEI is already registered';
     case 'sales_shop_id_invoice_no':
       return 'This invoice number already exists';
+    // Storefront profile: the SEO slug is what `/p/{slug}` resolves, so a clash must name the field
+    // instead of the generic "record already exists".
+    case 'ux_product_website_profiles_shop_seo_slug':
+      return 'This SEO slug is already used by another product in this shop';
+    case 'ux_uoms_shop_name_ci':
+      return 'A unit of measure with this name already exists';
     default:
       return 'A record with these details already exists';
   }

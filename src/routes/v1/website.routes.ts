@@ -2,14 +2,12 @@ import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { AppError, sendAppError } from '../../lib/errors.js';
 import { canManageWebsite, canViewWebOrderInvoices } from '../../lib/permissions.js';
-import { SHOP_ASSET_KEY_RE } from '../../lib/shop-asset-url.js';
 import * as websiteProducts from '../../services/website-products.service.js';
 import * as storefrontFulfillment from '../../services/storefront-fulfillment.service.js';
-import * as websiteAssets from '../../services/shop-website-assets.service.js';
 import * as websiteReviews from '../../services/website-reviews.service.js';
 import { and, eq, ne } from 'drizzle-orm';
 import { db } from '../../db/client.js';
-import { productWebsiteImages, productWebsiteProfiles, products } from '../../db/schema/index.js';
+import { productWebsiteProfiles } from '../../db/schema/index.js';
 
 export async function registerWebsiteRoutes(app: FastifyInstance) {
   app.get(
@@ -185,97 +183,12 @@ export async function registerWebsiteRoutes(app: FastifyInstance) {
           .strict()
           .parse(request.body);
 
-        const [p] = await db
-          .select({ id: products.id })
-          .from(products)
-          .where(and(eq(products.id, productId), eq(products.shopId, request.authUser.shopId)))
-          .limit(1);
-        if (!p) throw AppError.notFound('Product not found');
-
-        if (body.kind === 'cover') {
-          const existing = await db
-            .select({ id: productWebsiteImages.id, url: productWebsiteImages.url })
-            .from(productWebsiteImages)
-            .where(
-              and(
-                eq(productWebsiteImages.shopId, request.authUser.shopId),
-                eq(productWebsiteImages.productId, productId),
-                eq(productWebsiteImages.kind, 'COVER'),
-                eq(productWebsiteImages.isActive, true),
-              ),
-            );
-          if (existing.length > 0) {
-            await db
-              .update(productWebsiteImages)
-              .set({ isActive: false, updatedAt: new Date() })
-              .where(
-                and(
-                  eq(productWebsiteImages.shopId, request.authUser.shopId),
-                  eq(productWebsiteImages.productId, productId),
-                  eq(productWebsiteImages.kind, 'COVER'),
-                  eq(productWebsiteImages.isActive, true),
-                ),
-              );
-            for (const ex of existing) {
-              const key = (() => {
-                const m = /\/api\/v1\/public\/shops\/[^/]+\/assets\/([^/?#]+)/.exec(ex.url);
-                if (!m) return null;
-                try {
-                  return decodeURIComponent(m[1]!);
-                } catch {
-                  return null;
-                }
-              })();
-              if (key && SHOP_ASSET_KEY_RE.test(key) && key.startsWith('product_')) {
-                await websiteAssets.deleteShopWebsiteAssetFile({
-                  shopId: request.authUser.shopId,
-                  key,
-                });
-              }
-            }
-          }
-        }
-
-        const uploaded = await websiteAssets.uploadShopWebsiteAsset({
-          shopId: request.authUser.shopId,
-          kind: 'product',
-          dataUrl: body.dataUrl,
-        });
-
-        await db.insert(productWebsiteImages).values({
-          shopId: request.authUser.shopId,
+        const out = await websiteProducts.addWebsiteProductImage(
+          request.authUser.shopId,
           productId,
-          kind: body.kind === 'cover' ? 'COVER' : 'GALLERY',
-          url: uploaded.url,
-          altText: body.altText?.trim() || null,
-          sortOrder: 0,
-          isActive: true,
-          updatedAt: new Date(),
-        });
-
-        if (body.kind === 'cover') {
-          await db
-            .insert(productWebsiteProfiles)
-            .values({
-              shopId: request.authUser.shopId,
-              productId,
-              visible: false,
-              ogImageUrl: uploaded.url,
-              twitterImageUrl: uploaded.url,
-              createdAt: new Date(),
-              updatedAt: new Date(),
-            } as any)
-            .onConflictDoUpdate({
-              target: [productWebsiteProfiles.shopId, productWebsiteProfiles.productId],
-              set: {
-                ogImageUrl: uploaded.url,
-                twitterImageUrl: uploaded.url,
-                updatedAt: new Date(),
-              },
-            });
-        }
-
-        return reply.status(201).send({ url: uploaded.url });
+          body,
+        );
+        return reply.status(201).send(out);
       } catch (e) {
         if (e instanceof z.ZodError) {
           return reply.status(400).send({ code: 'VALIDATION_ERROR', details: e.flatten() });

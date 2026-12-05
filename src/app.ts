@@ -6,6 +6,7 @@ import { env } from './config/env.js';
 import { isUniqueViolation, uniqueViolationMessage } from './lib/db-errors.js';
 import { AppError, sendAppError } from './lib/errors.js';
 import jwtAuth from './plugins/jwt-auth.js';
+import apiTokenAuth from './plugins/api-token-auth.js';
 import { registerInternalV1Routes } from './routes/internal/v1/register.js';
 import { registerV1Routes } from './routes/v1/register.js';
 
@@ -36,6 +37,8 @@ export async function buildApp() {
   });
 
   await app.register(jwtAuth);
+  // External agent API authentication (scoped API tokens) — independent of the JWT session.
+  await app.register(apiTokenAuth);
 
   app.get('/health', async () => ({
     ok: true,

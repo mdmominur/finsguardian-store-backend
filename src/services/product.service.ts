@@ -4,7 +4,9 @@ import { db } from '../db/client.js';
 import {
   batchInventoryBalances,
   batchInventoryMovements,
+  brands,
   bundleItems,
+  categories,
   deviceEvents,
   inventoryBalances,
   inventoryMovements,
@@ -25,6 +27,7 @@ import { getOrComputeShopCache } from '../lib/shop-cache.js';
 import { isMultiStockLocationEnabled } from './shop-features.service.js';
 import { getDefaultLocationId, resolveLocationIdOrDefault } from './stock-location.service.js';
 import { generateBatchCode } from './batch.service.js';
+import { assertSeoSlugAvailable, normalizeSeoSlug } from './website-products.service.js';
 
 const barcodeSuffix = customAlphabet('0123456789', 12);
 
@@ -863,6 +866,48 @@ export async function suggestUniqueSkuFromName(
   return `${base}-${Date.now()}-2`.slice(0, 120);
 }
 
+/**
+ * `products.category_id` / `brand_id` / `uom_id` are shop-scoped in every UI, but plain foreign keys
+ * in Postgres — so an id from **another shop** (an agent reusing a category id it saw elsewhere, or a
+ * stale id from a reset shop) inserts happily and then never resolves on the storefront. Validate the
+ * reference against the caller's shop before writing.
+ */
+export async function assertProductRefsInShop(
+  shopId: string,
+  refs: { categoryId?: string | null; brandId?: string | null; uomId?: string | null },
+) {
+  if (refs.categoryId !== undefined && refs.categoryId !== null) {
+    const [row] = await db
+      .select({ id: categories.id })
+      .from(categories)
+      .where(and(eq(categories.id, refs.categoryId), eq(categories.shopId, shopId)))
+      .limit(1);
+    if (!row) {
+      throw AppError.notFound('Category not found in this shop', { categoryId: refs.categoryId });
+    }
+  }
+
+  if (refs.brandId !== undefined && refs.brandId !== null) {
+    const [row] = await db
+      .select({ id: brands.id })
+      .from(brands)
+      .where(and(eq(brands.id, refs.brandId), eq(brands.shopId, shopId)))
+      .limit(1);
+    if (!row) throw AppError.notFound('Brand not found in this shop', { brandId: refs.brandId });
+  }
+
+  if (refs.uomId !== undefined && refs.uomId !== null) {
+    const [row] = await db
+      .select({ id: uoms.id })
+      .from(uoms)
+      .where(and(eq(uoms.id, refs.uomId), eq(uoms.shopId, shopId)))
+      .limit(1);
+    if (!row) {
+      throw AppError.notFound('Unit of measure not found in this shop', { uomId: refs.uomId });
+    }
+  }
+}
+
 export async function createProduct(
   shopId: string,
   input: {
@@ -935,6 +980,16 @@ export async function createProduct(
     barcode = generateBarcode();
   }
 
+  // Taxonomy must come from this shop, and the storefront slug must be free before the row lands:
+  // the profile insert below is `onConflictDoNothing`, so a taken slug would silently create a
+  // product with no storefront profile at all.
+  await assertProductRefsInShop(shopId, input);
+  let websiteSlug: string | null | undefined;
+  if (input.website) {
+    websiteSlug = normalizeSeoSlug(input.website.slug);
+    await assertSeoSlugAvailable(shopId, websiteSlug);
+  }
+
   const inventoryTracked =
     input.trackingMode === 'SERIALIZED' ? true : (input.inventoryTracked ?? true);
 
@@ -975,7 +1030,7 @@ export async function createProduct(
         ? { ...(metadata.website as Record<string, unknown>) }
         : {};
     if (input.website.visible !== undefined) nextWebsite.visible = input.website.visible;
-    if (input.website.slug !== undefined) nextWebsite.slug = input.website.slug;
+    if (input.website.slug !== undefined) nextWebsite.slug = websiteSlug ?? null;
     if (input.website.shortDescription !== undefined)
       nextWebsite.shortDescription = input.website.shortDescription;
     if (input.website.longDescription !== undefined)
@@ -1020,7 +1075,7 @@ export async function createProduct(
           // The storefront H1 starts as the merchant's product name. The Website
           // editor can still override it, and later product renames keep it in sync.
           webTitle: productName || null,
-          seoSlug: input.website.slug || null,
+          seoSlug: websiteSlug ?? null,
           shortDescription: input.website.shortDescription || null,
           longDescription: input.website.longDescription || null,
           createdAt: new Date(),
@@ -1225,6 +1280,15 @@ export async function updateProduct(
     nextPatch.barcode = await assertBarcodeAvailable(shopId, patch.barcode, productId);
   }
 
+  // Taxonomy ids must belong to this shop (plain FKs in the database, shop-scoped in the API) and a
+  // new storefront slug must be normalised and free before the profile row is written.
+  await assertProductRefsInShop(shopId, patch);
+  let websiteSlug: string | null | undefined;
+  if (patch.website?.slug !== undefined) {
+    websiteSlug = normalizeSeoSlug(patch.website.slug);
+    await assertSeoSlugAvailable(shopId, websiteSlug, productId);
+  }
+
   return db.transaction(async (tx) => {
     if (patch.website !== undefined) {
       const currentMeta =
@@ -1237,7 +1301,7 @@ export async function updateProduct(
           : {};
 
       if (patch.website.visible !== undefined) currentWebsite.visible = patch.website.visible;
-      if (patch.website.slug !== undefined) currentWebsite.slug = patch.website.slug;
+      if (patch.website.slug !== undefined) currentWebsite.slug = websiteSlug ?? null;
       if (patch.website.shortDescription !== undefined)
         currentWebsite.shortDescription = patch.website.shortDescription;
       if (patch.website.longDescription !== undefined)
@@ -1256,7 +1320,7 @@ export async function updateProduct(
           // A new profile starts from the product name; an existing custom title is preserved
           // unless the product itself is renamed (handled below).
           webTitle: nextName ?? existing.name,
-          seoSlug: patch.website.slug || null,
+          seoSlug: websiteSlug ?? null,
           shortDescription: patch.website.shortDescription || null,
           longDescription: patch.website.longDescription || null,
           createdAt: new Date(),
@@ -1266,7 +1330,7 @@ export async function updateProduct(
           target: [productWebsiteProfiles.shopId, productWebsiteProfiles.productId],
           set: {
             ...(patch.website.visible !== undefined ? { visible: patch.website.visible } : {}),
-            ...(patch.website.slug !== undefined ? { seoSlug: patch.website.slug || null } : {}),
+            ...(patch.website.slug !== undefined ? { seoSlug: websiteSlug ?? null } : {}),
             ...(patch.website.shortDescription !== undefined ? { shortDescription: patch.website.shortDescription || null } : {}),
             ...(patch.website.longDescription !== undefined ? { longDescription: patch.website.longDescription || null } : {}),
             updatedAt: new Date(),

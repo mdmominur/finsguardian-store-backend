@@ -41,8 +41,16 @@ export class AppError extends Error {
     return new AppError(403, 'FEATURE_DISABLED', message);
   }
 
-  static notFound(message = 'Not found') {
-    return new AppError(404, 'NOT_FOUND', message);
+  static notFound(message = 'Not found', details?: unknown) {
+    return new AppError(404, 'NOT_FOUND', message, details);
+  }
+
+  /**
+   * Server-side fault that is nobody's request error (missing dependency, broken config). Uses the
+   * same `INTERNAL_ERROR` code as the global handler so clients can branch on one value.
+   */
+  static internal(message = 'Internal error', details?: unknown) {
+    return new AppError(500, 'INTERNAL_ERROR', message, details);
   }
 
   static conflict(message: string, details?: unknown) {

@@ -3,12 +3,21 @@ import { db } from '../db/client.js';
 import { brands, categories } from '../db/schema/index.js';
 import { AppError } from '../lib/errors.js';
 
+/**
+ * Self-and-descendants walk used by the deactivation cascade.
+ *
+ * `visited` is what keeps a corrupted tree (a cycle written before the parent check existed) from
+ * recursing forever — the API must fail closed, not hang the event loop.
+ */
 function collectSelfAndDescendantIds(
   rows: Array<{ id: string; parentId: string | null }>,
   rootId: string,
 ): string[] {
   const ids: string[] = [];
+  const visited = new Set<string>();
   function walk(cid: string) {
+    if (visited.has(cid)) return;
+    visited.add(cid);
     ids.push(cid);
     for (const r of rows) {
       if (r.parentId === cid) walk(r.id);
@@ -16,6 +25,13 @@ function collectSelfAndDescendantIds(
   }
   walk(rootId);
   return ids;
+}
+
+async function loadCategoryTree(shopId: string) {
+  return db
+    .select({ id: categories.id, parentId: categories.parentId })
+    .from(categories)
+    .where(eq(categories.shopId, shopId));
 }
 
 export async function listCategories(shopId: string) {
@@ -93,12 +109,29 @@ export async function updateCategory(
     .where(and(eq(categories.id, id), eq(categories.shopId, shopId)));
   if (!existing) throw AppError.notFound('Category not found');
 
+  // A parent must be a category of *this* shop, and it must not be this node or one of its own
+  // descendants: either would detach the subtree from the root and make the deactivation cascade
+  // recurse forever. Same rule the dashboard form relies on.
+  let tree: Array<{ id: string; parentId: string | null }> | null = null;
+  if (patch.parentId !== undefined && patch.parentId !== null) {
+    tree = await loadCategoryTree(shopId);
+    if (!tree.some((c) => c.id === patch.parentId)) {
+      throw AppError.badRequest('Parent category not found');
+    }
+    if (patch.parentId === id) {
+      throw AppError.badRequest('A category cannot be its own parent');
+    }
+    if (collectSelfAndDescendantIds(tree, id).includes(patch.parentId)) {
+      throw AppError.badRequest(
+        'A category cannot be moved under one of its own subcategories',
+        { categoryId: id, parentId: patch.parentId },
+      );
+    }
+  }
+
   if (patch.isActive === false) {
-    const allForTree = await db
-      .select({ id: categories.id, parentId: categories.parentId })
-      .from(categories)
-      .where(eq(categories.shopId, shopId));
-    const subtreeIds = collectSelfAndDescendantIds(allForTree, id);
+    tree ??= await loadCategoryTree(shopId);
+    const subtreeIds = collectSelfAndDescendantIds(tree, id);
 
     await db
       .update(categories)

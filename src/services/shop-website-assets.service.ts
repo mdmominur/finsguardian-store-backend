@@ -96,13 +96,28 @@ export async function uploadShopWebsiteAsset(input: {
   };
 }
 
+/**
+ * Re-encodes an accepted bitmap as WEBP.
+ *
+ * The two failure modes are deliberately kept apart: a missing/unusable `sharp` install is an
+ * operator problem (500 `INTERNAL_ERROR`), while bytes `sharp` cannot decode are the caller's
+ * problem (400 `BAD_REQUEST`). Reporting both as "optimizer not available" with a 409 told an agent
+ * to install a server dependency it cannot install, and looked like a duplicate-slug conflict.
+ */
 async function toWebp(input: Buffer): Promise<Buffer> {
+  let sharp: (typeof import('sharp'))['default'];
   try {
     // Lazy import keeps startup fast; requires `sharp` dependency.
-    const { default: sharp } = await import('sharp');
+    ({ default: sharp } = await import('sharp'));
+  } catch {
+    throw AppError.internal(
+      'Image optimizer is unavailable on the server. Install backend dependency: sharp',
+    );
+  }
+  try {
     return await sharp(input).webp({ quality: 82 }).toBuffer();
   } catch {
-    throw AppError.conflict('Image optimizer not available. Install backend dependency: sharp');
+    throw AppError.badRequest('That image could not be read. Send a valid PNG, JPEG, or WEBP data URL.');
   }
 }
 

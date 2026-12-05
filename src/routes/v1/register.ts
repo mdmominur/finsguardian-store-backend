@@ -27,6 +27,8 @@ import { registerPaymentMethodAdjustmentRoutes } from './payment-method-adjustme
 import { registerProductBatchRoutes } from './product-batches.routes.js';
 import { registerBatchIntegrityRoutes } from './batch-integrity.routes.js';
 import { registerUomRoutes } from './uoms.routes.js';
+import { registerApiTokenRoutes } from './api-tokens.routes.js';
+import { registerExternalRoutes } from './ext.routes.js';
 import { registerPublicCustomerAuthRoutes } from './public-customer-auth.routes.js';
 import { registerPublicCustomerRoutes } from './public-customer.routes.js';
 import { registerDeliveryLocationRoutes } from './delivery-locations.routes.js';
@@ -65,6 +67,16 @@ export async function registerV1Routes(app: FastifyInstance) {
       await registerProductBatchRoutes(r);
       await registerBatchIntegrityRoutes(r);
       await registerUomRoutes(r);
+
+      // External agent API: scoped API tokens (Settings → API tokens) and the `/ext/*` surface
+      // they authenticate against. Nested registration keeps the `/api/v1/ext` prefix in one place.
+      await registerApiTokenRoutes(r);
+      await r.register(
+        async (ext) => {
+          await registerExternalRoutes(ext);
+        },
+        { prefix: '/ext' },
+      );
     },
     { prefix: '/api/v1' },
   );

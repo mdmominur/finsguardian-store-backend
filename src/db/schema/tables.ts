@@ -1663,3 +1663,37 @@ export const productScanProfiles = pgTable(
   ],
 );
 
+/**
+ * Scoped API tokens for the external agent API (`/api/v1/ext/*`).
+ * Mirrors docs/sql/051_api_tokens.sql — only the token hash is stored; the plaintext token is
+ * returned once by `POST /api/v1/api-tokens`.
+ */
+export const apiTokens = pgTable(
+  'api_tokens',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    shopId: uuid('shop_id')
+      .notNull()
+      .references(() => shops.id, { onDelete: 'cascade' }),
+    /** Human label shown in Settings ("OpenClaw agent"). */
+    name: text('name').notNull(),
+    /** First characters of the token — recognition only, never enough to authenticate. */
+    tokenPrefix: text('token_prefix').notNull(),
+    /** SHA-256 hex of the full token. */
+    tokenHash: text('token_hash').notNull(),
+    /** Granted scope names; validated in `services/api-token.service.ts`. */
+    scopes: text('scopes').array().notNull().default([]),
+    createdBy: uuid('created_by').references(() => users.id, { onDelete: 'set null' }),
+    /** NULL = never expires. */
+    expiresAt: timestamp('expires_at', { withTimezone: true }),
+    /** NULL = active. */
+    revokedAt: timestamp('revoked_at', { withTimezone: true }),
+    lastUsedAt: timestamp('last_used_at', { withTimezone: true }),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    uniqueIndex('ux_api_tokens_hash').on(t.tokenHash),
+    index('ix_api_tokens_shop_created').on(t.shopId, t.createdAt),
+  ],
+);
+
